@@ -24,7 +24,7 @@ const json = (body: unknown, status = 200, headers: HeadersInit = {}, origin?: s
   });
 
 function allowedOrigins(): string[] {
-  return (Deno.env.get("RADIANT_ALLOWED_ORIGINS") ?? "*")
+  return (Deno.env.get("RADIANT_ALLOWED_ORIGINS") ?? "")
     .split(",").map((s) => s.trim()).filter(Boolean);
 }
 function corsHeaders(origin?: string): Record<string, string> {
@@ -40,7 +40,7 @@ function corsHeaders(origin?: string): Record<string, string> {
   };
 }
 function isProvider(value: unknown): value is Provider {
-  return typeof value === "string" && value in PROVIDERS;
+  return typeof value === "string" && Object.prototype.hasOwnProperty.call(PROVIDERS, value);
 }
 function base64(bytes: Uint8Array): string {
   let binary = "";
@@ -79,7 +79,26 @@ function safeMessages(value: unknown): ChatMessage[] {
       throw new Error("Invalid message role");
     }
     const content = (item as ChatMessage).content;
-    if (typeof content !== "string" && !Array.isArray(content)) throw new Error("Invalid message content");
+    if (typeof content === "string") {
+      if (content.length > 200_000) throw new Error("Message content is too large");
+    } else if (Array.isArray(content)) {
+      if (content.length > 100) throw new Error("Too many content parts");
+      for (const part of content) {
+        if (!part || typeof part !== "object" || typeof part.type !== "string") {
+          throw new Error("Invalid message content part");
+        }
+        if (part.type === "text" && typeof part.text !== "string") {
+          throw new Error("Invalid text content part");
+        }
+        if (part.type === "image_url") {
+          const imageUrl = (part.image_url as { url?: unknown } | undefined)?.url;
+          if (typeof imageUrl !== "string" || imageUrl.length > 15_000_000 ||
+              !(imageUrl.startsWith("data:image/") || /^https:\/\//i.test(imageUrl))) {
+            throw new Error("Invalid image URL content part");
+          }
+        }
+      }
+    } else throw new Error("Invalid message content");
   }
   return value as ChatMessage[];
 }
@@ -169,7 +188,8 @@ async function handleChat(userId: string, body: Record<string, unknown>, admin: 
     headers["anthropic-version"] = "2023-06-01";
     requestBody = { model, max_tokens: 4096, stream: true, ...converted };
   } else {
-    url = `${cfg.url}/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`;
+    url = `${cfg.url}/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
+    headers["x-goog-api-key"] = apiKey;
     requestBody = toGeminiContents(messages);
   }
 
