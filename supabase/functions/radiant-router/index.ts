@@ -187,7 +187,9 @@ function sse(text: string): Uint8Array {
 }
 async function handleChat(userId: string, body: Record<string, unknown>, admin: ReturnType<typeof createClient>, origin?: string) {
   const provider = body.provider;
+  const keyId = typeof body.keyId === "string" ? body.keyId.trim() : "";
   if (!isProvider(provider)) return json({ error: "Unsupported provider" }, 400, {}, origin);
+  if (!keyId || keyId.length > 128) return json({ error: "A valid keyId is required" }, 400, {}, origin);
   const model = typeof body.model === "string" ? body.model.trim() : "";
   if (!model || model.length > 200) return json({ error: "A valid model is required" }, 400, {}, origin);
   let messages: ChatMessage[];
@@ -195,7 +197,7 @@ async function handleChat(userId: string, body: Record<string, unknown>, admin: 
     return json({ error: e instanceof Error ? e.message : "Invalid messages" }, 400, {}, origin);
   }
   const { data: saved, error: keyError } = await admin.from("radiant_provider_keys")
-    .select("key_ciphertext,key_iv").eq("user_id", userId).eq("provider", provider).maybeSingle();
+    .select("key_ciphertext,key_iv").eq("user_id", userId).eq("key_id", keyId).eq("provider", provider).maybeSingle();
   if (keyError) return json({ error: "Could not load provider credentials" }, 500, {}, origin);
   if (!saved) return json({ error: "No API key saved for this provider" }, 404, {}, origin);
   let apiKey: string;
@@ -321,7 +323,7 @@ Deno.serve(async (req) => {
 
   let raw: string;
   try {
-    raw = await readRequestBodyLimited(req, 1_000_000);
+    raw = await readRequestBodyLimited(req, 20_000_000);
   } catch (error) {
     if (error instanceof Error && error.message === "Request body too large") {
       return json({ error: "Request too large" }, 413, cors);
@@ -340,30 +342,32 @@ Deno.serve(async (req) => {
   const action = body.action;
   if (action === "keys.put") {
     const provider = body.provider;
+    const keyId = typeof body.keyId === "string" ? body.keyId.trim() : "";
     const apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
     if (!isProvider(provider)) return json({ error: "Unsupported provider" }, 400, cors);
+    if (!keyId || keyId.length > 128) return json({ error: "Invalid keyId" }, 400, cors);
     if (!apiKey || apiKey.length > 4096) return json({ error: "Invalid API key" }, 400, cors);
     try {
       const encrypted = await encryptSecret(apiKey);
       const { error } = await admin.from("radiant_provider_keys").upsert({
-        user_id: authData.user.id, provider, ...encrypted, updated_at: new Date().toISOString(),
-      }, { onConflict: "user_id,provider" });
+        user_id: authData.user.id, key_id: keyId, provider, ...encrypted, updated_at: new Date().toISOString(),
+      }, { onConflict: "user_id,key_id" });
       if (error) return json({ error: "Could not save provider credentials" }, 500, cors);
-      return json({ ok: true, provider }, 200, cors);
+      return json({ ok: true, provider, keyId }, 200, cors);
     } catch {
       return json({ error: "Credential encryption is not configured" }, 500, cors);
     }
   }
   if (action === "keys.delete") {
-    const provider = body.provider;
-    if (!isProvider(provider)) return json({ error: "Unsupported provider" }, 400, cors);
+    const keyId = typeof body.keyId === "string" ? body.keyId.trim() : "";
+    if (!keyId || keyId.length > 128) return json({ error: "Invalid keyId" }, 400, cors);
     const { error } = await admin.from("radiant_provider_keys").delete()
-      .eq("user_id", authData.user.id).eq("provider", provider);
+      .eq("user_id", authData.user.id).eq("key_id", keyId);
     if (error) return json({ error: "Could not delete provider credentials" }, 500, cors);
-    return json({ ok: true, provider }, 200, cors);
+    return json({ ok: true, keyId }, 200, cors);
   }
   if (action === "keys.list") {
-    const { data, error } = await admin.from("radiant_provider_keys").select("provider,updated_at")
+    const { data, error } = await admin.from("radiant_provider_keys").select("key_id,provider,updated_at")
       .eq("user_id", authData.user.id);
     if (error) return json({ error: "Could not list provider credentials" }, 500, cors);
     return json({ keys: data ?? [] }, 200, cors);
