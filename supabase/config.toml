@@ -1,0 +1,2 @@
+[functions.radiant-router]
+verify_jwt = true
