@@ -17,10 +17,10 @@ type ChatMessage = { role: string; content: string | Array<Record<string, unknow
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-const json = (body: unknown, status = 200, headers: HeadersInit = {}) =>
+const json = (body: unknown, status = 200, headers: HeadersInit = {}, origin?: string) =>
   new Response(JSON.stringify(body), {
     status,
-    headers: { "Content-Type": "application/json", ...corsHeaders(), ...headers },
+    headers: { "Content-Type": "application/json", ...corsHeaders(origin), ...headers },
   });
 
 function allowedOrigins(): string[] {
@@ -230,7 +230,7 @@ async function handleChat(userId: string, body: Record<string, unknown>, admin: 
   });
   return new Response(stream, {
     headers: {
-      ...corsHeaders(),
+      ...corsHeaders(origin),
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache, no-transform",
       "Connection": "keep-alive",
