@@ -18,7 +18,7 @@ alter table public.radiant_provider_keys enable row level security;
 
 -- No client-side policies are intentionally defined. Only the Edge Function,
 -- using the service-role key, may read or mutate encrypted credentials.
-revoke all on table public.radiant_provider_keys from anon, authenticated;
+revoke all on table public.radiant_provider_keys from public, anon, authenticated;
 grant all on table public.radiant_provider_keys to service_role;
 
 create index if not exists radiant_provider_keys_user_id_idx
