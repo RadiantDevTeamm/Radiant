@@ -967,6 +967,28 @@ input[type='number']::-webkit-outer-spin-button {
     }
     return out;
   }
+  async function routerFetch(payload, signal) {
+    if (!sb) throw new Error("Supabase client is unavailable");
+    const { data, error } = await sb.auth.getSession();
+    const session = data && data.session;
+    if (error || !session?.access_token) throw new Error("Please sign in again to use Radiant Router");
+    return fetch(`${SUPABASE_URL}/functions/v1/radiant-router`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "apikey": SUPABASE_ANON_KEY,
+        "Authorization": `Bearer ${session.access_token}`
+      },
+      body: JSON.stringify(payload),
+      signal
+    });
+  }
+  async function routerJson(payload) {
+    const response = await routerFetch(payload);
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || `Router HTTP ${response.status}`);
+    return result;
+  }
   async function cloudLoad(userId) {
     const { data, error } = await sb.from("user_settings").select("api_keys").eq("user_id", userId).maybeSingle();
     if (error) throw error;
@@ -1038,6 +1060,19 @@ input[type='number']::-webkit-outer-spin-button {
           if (cancelled) return;
           const remote = Array.isArray(row && row.api_keys) ? row.api_keys : [];
           const merged = mergeKeys(remote, read());
+          // Copy legacy model credentials into the encrypted Router vault before enabling cloud sync.
+          const stored = await routerJson({ action: "keys.list" });
+          const storedIds = new Set((stored.keys || []).map((item) => item.key_id));
+          for (const model of merged) {
+            if (!model.apiKey || storedIds.has(model.id)) continue;
+            await routerJson({
+              action: "keys.put",
+              keyId: model.id,
+              provider: model.provider,
+              apiKey: model.apiKey
+            });
+          }
+          if (cancelled) return;
           modelsRef.current = merged;
           setModels(merged);
           if (!row || merged.length !== remote.length) {
@@ -1076,6 +1111,11 @@ input[type='number']::-webkit-outer-spin-button {
       setModels(next);
       persist(next);
       setActiveId((curr) => curr === id ? null : curr);
+      if (userIdRef.current) {
+        routerJson({ action: "keys.delete", keyId: id }).catch((e) => {
+          console.warn("Router key cleanup failed", e);
+        });
+      }
     }, [persist]);
     const setActiveModelId = (0, import_react.useCallback)((id) => setActiveId(id), []);
     const activeModel = models.find((m) => m.id === activeModelId) || null;
@@ -2971,6 +3011,57 @@ ${f.content}`;
   async function streamChat({ model, messages, signal, callbacks }) {
     const allMessages = [systemPrompt(), ...messages];
     try {
+      const { data: authState } = sb ? await sb.auth.getSession() : { data: { session: null } };
+      if (authState?.session?.access_token) {
+        // Refresh the encrypted copy on each request so changed keys are never silently stale.
+        await routerJson({
+          action: "keys.put",
+          keyId: model.id,
+          provider: model.provider,
+          apiKey: model.apiKey
+        });
+        const response = await routerFetch({
+          action: "chat.completions",
+          keyId: model.id,
+          provider: model.provider,
+          model: model.apiName,
+          messages: allMessages
+        }, signal);
+        if (!response.ok) {
+          const detail = await response.json().catch(() => ({}));
+          throw new Error(detail.error || `Router HTTP ${response.status}`);
+        }
+        const reader = response.body?.getReader();
+        if (!reader) throw new Error("No response stream");
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() || "";
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith("data:")) continue;
+            const data = trimmed.slice(5).trim();
+            if (data === "[DONE]") continue;
+            try {
+              const event = JSON.parse(data);
+              const delta = event.choices?.[0]?.delta?.content ?? "";
+              if (delta) callbacks.onDelta(delta);
+              if (event.error) throw new Error(event.error);
+            } catch (parseError) {
+              if (parseError instanceof Error && parseError.message !== "Unexpected end of JSON input") {
+                if (parseError.message && !parseError.message.includes("JSON")) throw parseError;
+              }
+            }
+          }
+        }
+        callbacks.onDone();
+        return;
+      }
+      // Keep unauthenticated guest sessions working with the existing direct-provider flow.
       switch (model.provider) {
         case "anthropic":
           await streamAnthropic(model.apiKey, model.apiName, messages, signal, callbacks);
