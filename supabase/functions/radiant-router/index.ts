@@ -70,6 +70,35 @@ async function decryptSecret(ciphertext: string, iv: string): Promise<string> {
   );
   return decoder.decode(clear);
 }
+async function readRequestBodyLimited(req: Request, maxBytes: number): Promise<string> {
+  const declaredLength = Number(req.headers.get("Content-Length") ?? 0);
+  if (declaredLength > maxBytes) throw new Error("Request body too large");
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new Error("Request body too large");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return decoder.decode(bytes);
+}
 function safeMessages(value: unknown): ChatMessage[] {
   if (!Array.isArray(value) || value.length < 1 || value.length > 100) {
     throw new Error("messages must contain between 1 and 100 items");
@@ -290,10 +319,18 @@ Deno.serve(async (req) => {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
+  let raw: string;
+  try {
+    raw = await readRequestBodyLimited(req, 1_000_000);
+  } catch (error) {
+    if (error instanceof Error && error.message === "Request body too large") {
+      return json({ error: "Request too large" }, 413, cors);
+    }
+    return json({ error: "Could not read request body" }, 400, cors);
+  }
+
   let body: Record<string, unknown>;
   try {
-    const raw = await req.text();
-    if (raw.length > 1_000_000) return json({ error: "Request too large" }, 413, cors);
     body = JSON.parse(raw);
     if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("Invalid JSON object");
   } catch {
