@@ -22,7 +22,7 @@ Supported providers: OpenAI, Anthropic, Google Gemini, Groq, Perplexity, Kimi/Mo
    - `SUPABASE_ANON_KEY`
    - `SUPABASE_SERVICE_ROLE_KEY`
    - `RADIANT_KEY_ENCRYPTION_SECRET` — base64 encoding of a cryptographically random 32-byte value.
-   - `RADIANT_ALLOWED_ORIGINS` — comma-separated production frontend origins; do not leave as `*` in production.
+   - `RADIANT_ALLOWED_ORIGINS` — comma-separated exact frontend origins (for example `https://your-domain.example`). If unset, browser origins are not allowed; do not use `*` in production.
 4. Keep JWT verification enabled. The function also validates the user's access token with Supabase Auth.
 
 Generate an encryption secret locally with:
