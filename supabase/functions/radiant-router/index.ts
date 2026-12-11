@@ -372,6 +372,51 @@ Deno.serve(async (req) => {
     if (error) return json({ error: "Could not list provider credentials" }, 500, cors);
     return json({ keys: data ?? [] }, 200, cors);
   }
+  if (action === "models.list") {
+    const provider = body.provider;
+    const keyId = typeof body.keyId === "string" ? body.keyId.trim() : "";
+    if (provider !== "gemini") return json({ error: "Model discovery currently supports Gemini only" }, 400, cors);
+    if (!keyId || keyId.length > 128) return json({ error: "A valid keyId is required" }, 400, cors);
+    const { data: saved, error: keyError } = await admin.from("radiant_provider_keys")
+      .select("key_ciphertext,key_iv").eq("user_id", authData.user.id).eq("key_id", keyId).eq("provider", "gemini").maybeSingle();
+    if (keyError) return json({ error: "Could not load provider credentials" }, 500, cors);
+    if (!saved) return json({ error: "No Gemini API key saved for this model" }, 404, cors);
+    let apiKey: string;
+    try { apiKey = await decryptSecret(saved.key_ciphertext, saved.key_iv); } catch {
+      return json({ error: "Could not decrypt provider credentials" }, 500, cors);
+    }
+    try {
+      const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models?key=" + encodeURIComponent(apiKey), {
+        method: "GET",
+        signal: AbortSignal.timeout(20_000),
+      });
+      const payload = await response.json().catch(() => ({})) as Record<string, unknown>;
+      if (!response.ok) {
+        return json({
+          error: "Gemini model discovery failed",
+          providerStatus: response.status,
+          detail: typeof payload.error === "object" && payload.error !== null
+            ? String((payload.error as Record<string, unknown>).message ?? "Gemini API request failed").slice(0, 500)
+            : "Gemini API request failed",
+        }, 502, cors);
+      }
+      const models = Array.isArray(payload.models) ? payload.models as Array<Record<string, unknown>> : [];
+      const available = models
+        .filter((model) => Array.isArray(model.supportedGenerationMethods) &&
+          (model.supportedGenerationMethods as unknown[]).includes("generateContent"))
+        .map((model) => ({
+          id: String(model.name ?? "").replace(/^models\//, ""),
+          displayName: String(model.displayName ?? model.name ?? ""),
+          description: String(model.description ?? "").slice(0, 300),
+          inputTokenLimit: typeof model.inputTokenLimit === "number" ? model.inputTokenLimit : null,
+          outputTokenLimit: typeof model.outputTokenLimit === "number" ? model.outputTokenLimit : null,
+        }))
+        .filter((model) => model.id.length > 0);
+      return json({ provider: "gemini", models: available }, 200, cors);
+    } catch {
+      return json({ error: "Could not connect to Gemini model discovery endpoint" }, 502, cors);
+    }
+  }
   if (action === "chat.completions") {
     return await handleChat(authData.user.id, body, admin, origin);
   }
