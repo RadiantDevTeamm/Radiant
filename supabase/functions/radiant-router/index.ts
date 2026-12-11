@@ -137,22 +137,22 @@ function extractText(provider: Provider, payload: Record<string, unknown>): stri
 function sse(text: string): Uint8Array {
   return encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`);
 }
-async function handleChat(userId: string, body: Record<string, unknown>, admin: ReturnType<typeof createClient>) {
+async function handleChat(userId: string, body: Record<string, unknown>, admin: ReturnType<typeof createClient>, origin?: string) {
   const provider = body.provider;
-  if (!isProvider(provider)) return json({ error: "Unsupported provider" }, 400);
+  if (!isProvider(provider)) return json({ error: "Unsupported provider" }, 400, {}, origin);
   const model = typeof body.model === "string" ? body.model.trim() : "";
-  if (!model || model.length > 200) return json({ error: "A valid model is required" }, 400);
+  if (!model || model.length > 200) return json({ error: "A valid model is required" }, 400, {}, origin);
   let messages: ChatMessage[];
   try { messages = safeMessages(body.messages); } catch (e) {
-    return json({ error: e instanceof Error ? e.message : "Invalid messages" }, 400);
+    return json({ error: e instanceof Error ? e.message : "Invalid messages" }, 400, {}, origin);
   }
   const { data: saved, error: keyError } = await admin.from("radiant_provider_keys")
     .select("key_ciphertext,key_iv").eq("user_id", userId).eq("provider", provider).maybeSingle();
-  if (keyError) return json({ error: "Could not load provider credentials" }, 500);
-  if (!saved) return json({ error: "No API key saved for this provider" }, 404);
+  if (keyError) return json({ error: "Could not load provider credentials" }, 500, {}, origin);
+  if (!saved) return json({ error: "No API key saved for this provider" }, 404, {}, origin);
   let apiKey: string;
   try { apiKey = await decryptSecret(saved.key_ciphertext, saved.key_iv); } catch {
-    return json({ error: "Could not decrypt provider credentials" }, 500);
+    return json({ error: "Could not decrypt provider credentials" }, 500, {}, origin);
   }
 
   const cfg = PROVIDERS[provider];
@@ -175,15 +175,15 @@ async function handleChat(userId: string, body: Record<string, unknown>, admin: 
 
   let upstream: Response;
   try {
-    upstream = await fetch(url, { method: "POST", headers, body: JSON.stringify(requestBody) });
+    upstream = await fetch(url, { method: "POST", headers, body: JSON.stringify(requestBody), signal: AbortSignal.timeout(90_000) });
   } catch {
-    return json({ error: "Provider connection failed" }, 502);
+    return json({ error: "Provider connection failed" }, 502, {}, origin);
   }
   if (!upstream.ok) {
     const detail = (await upstream.text().catch(() => "")).slice(0, 500);
-    return json({ error: `Provider returned HTTP ${upstream.status}`, detail }, 502);
+    return json({ error: `Provider returned HTTP ${upstream.status}`, detail }, 502, {}, origin);
   }
-  if (!upstream.body) return json({ error: "Provider returned an empty stream" }, 502);
+  if (!upstream.body) return json({ error: "Provider returned an empty stream" }, 502, {}, origin);
 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -312,7 +312,7 @@ Deno.serve(async (req) => {
     return json({ keys: data ?? [] }, 200, cors);
   }
   if (action === "chat.completions") {
-    return await handleChat(authData.user.id, body, admin);
+    return await handleChat(authData.user.id, body, admin, origin);
   }
   return json({ error: "Unknown action" }, 400, cors);
 });
